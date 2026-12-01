@@ -67,11 +67,19 @@ class PayerSink(Tax1099Sink):
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
         record, _ = _pop_external_id(dict(record))
-        # Live payer/save requires Address (PascalCase). Keep ETL aliases intact.
-        if "Address" not in record:
-            record["Address"] = record.get("address") or record.get("address1")
-        record.setdefault("IsUpdate", bool(record.get("isUpdate") or record.get("payerId")))
+        # OpenAPI: address1. Live validation message still says "Address".
+        address = record.get("address1") or record.get("Address") or record.get("address")
+        if address:
+            record.setdefault("address1", address)
+            record.setdefault("Address", address)
+        record.setdefault(
+            "isUpdate",
+            bool(record.get("IsUpdate") or record.get("payerId") or record.get("PayerId")),
+        )
+        record.setdefault("IsUpdate", record["isUpdate"])
+        record.setdefault("lastFiling", False)
         record.setdefault("LastFiling", False)
+        record.setdefault("unMaskRecipientTin", False)
         record.setdefault("UnMaskRecipientTin", False)
         return record
 
@@ -85,7 +93,9 @@ class PayerSink(Tax1099Sink):
         entity_id = (
             _extract_success_id(body)
             or record.get("clientPayerId")
+            or record.get("ClientPayerId")
             or record.get("payerTin")
+            or record.get("PayerTin")
         )
         return entity_id, True, {"tax1099": body if isinstance(body, dict) else {"raw": body}}
 
@@ -103,12 +113,15 @@ class _FormImportSink(Tax1099Sink):
         tax_year = str(record.pop("taxYear"))
         is_separate = record.pop("isSeparateStateFiling", False)
         item = record.pop("item", None) or record
-        # Schema: recipient lives only under forms[].RecipientInfo — drop item-level aliases.
+        # OpenAPI: recipient only under forms[].RecipientInfo — no item-level Recipient.
         item = dict(item)
         item.pop("Recipient", None)
         item.pop("RecipientInfo", None)
+        # Prefer schema key ``forms``; keep ``Forms`` only if it was the sole casing.
         if "Forms" in item and "forms" not in item:
             item["forms"] = item.pop("Forms")
+        elif "Forms" in item and "forms" in item:
+            item.pop("Forms", None)
         return {
             "taxYear": tax_year,
             "isSeparateStateFiling": bool(is_separate),
