@@ -67,28 +67,10 @@ class PayerSink(Tax1099Sink):
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
         record, _ = _pop_external_id(dict(record))
-        # Accept either OpenAPI PascalCase or legacy camelCase from ETL.
-        aliases = {
-            "clientPayerId": "ClientPayerId",
-            "payerTin": "PayerTin",
-            "typeOfTin": "TinType",
-            "organizationName": "LastNameOrBusinessName",
-            "address": "Address",
-            "city": "City",
-            "state": "State",
-            "zipCode": "ZipCode",
-            "country": "Country",
-            "phoneNumber": "Phone",
-            "phone": "Phone",
-            "email": "Email",
-            "isUpdate": "IsUpdate",
-            "lastFiling": "LastFiling",
-            "unMaskRecipientTin": "UnMaskRecipientTin",
-        }
-        for old, new in aliases.items():
-            if old in record and new not in record:
-                record[new] = record.pop(old)
-        record.setdefault("IsUpdate", False)
+        # Live payer/save requires Address (PascalCase). Keep ETL aliases intact.
+        if "Address" not in record:
+            record["Address"] = record.get("address") or record.get("address1")
+        record.setdefault("IsUpdate", bool(record.get("isUpdate") or record.get("payerId")))
         record.setdefault("LastFiling", False)
         record.setdefault("UnMaskRecipientTin", False)
         return record
@@ -102,16 +84,14 @@ class PayerSink(Tax1099Sink):
             raise Exception("; ".join(errors))
         entity_id = (
             _extract_success_id(body)
-            or record.get("ClientPayerId")
             or record.get("clientPayerId")
-            or record.get("PayerTin")
             or record.get("payerTin")
         )
         return entity_id, True, {"tax1099": body if isinstance(body, dict) else {"raw": body}}
 
 
 class _FormImportSink(Tax1099Sink):
-    """Shared import-only form sink: wraps a single form item as ``{taxYear, items:[...]}``."""
+    """Shared import-only form sink: ``{taxYear, items:[ {PayerInfo, forms:[...]} ]}``."""
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
         record = dict(record)
@@ -120,10 +100,15 @@ class _FormImportSink(Tax1099Sink):
             record["taxYear"] = record.pop("TaxYear")
         if "items" in record:
             return record
-        # Allow either a full import payload or a single item with taxYear at the top level.
         tax_year = str(record.pop("taxYear"))
         is_separate = record.pop("isSeparateStateFiling", False)
         item = record.pop("item", None) or record
+        # Schema: recipient lives only under forms[].RecipientInfo — drop item-level aliases.
+        item = dict(item)
+        item.pop("Recipient", None)
+        item.pop("RecipientInfo", None)
+        if "Forms" in item and "forms" not in item:
+            item["forms"] = item.pop("Forms")
         return {
             "taxYear": tax_year,
             "isSeparateStateFiling": bool(is_separate),
