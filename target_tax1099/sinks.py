@@ -57,6 +57,74 @@ def _extract_success_id(body: Any) -> str | None:
     return _first_id(body)
 
 
+_PAYER_INFO_KEYS = (
+    "tinType",
+    "payerTin",
+    "clientPayerId",
+    "lastNameOrBusinessName",
+    "address",
+    "city",
+    "state",
+    "zipCode",
+    "country",
+)
+_RECIPIENT_INFO_KEYS = (
+    "recipientTin",
+    "clientRecipientId",
+    "tinType",
+    "lastNameOrBusinessName",
+    "address",
+    "city",
+    "state",
+    "zipCode",
+    "country",
+)
+_NEC_FORM_KEYS = ("nonEmployeeComp", "federalTax")
+_MISC_FORM_KEYS = (
+    "rents",
+    "royalties",
+    "otherIncome",
+    "fedIncome",
+    "medicalHealth",
+    "attorneyProceeds",
+)
+
+
+def _pick(src: dict, keys: tuple[str, ...]) -> dict:
+    return {k: src[k] for k in keys if k in src and src[k] is not None}
+
+
+def _normalize_import_item(item: dict, *, form_keys: tuple[str, ...]) -> dict:
+    """Emit only import-only OpenAPI names; drop aliases / payerId / item-level recipient."""
+    item = dict(item)
+    for key in (
+        "Recipient",
+        "RecipientInfo",
+        "recipientInfo",
+        "PayerId",
+        "payerId",
+        "accountNumber",
+        "isSeparateStateFiling",
+    ):
+        item.pop(key, None)
+
+    payer = dict(item.pop("payerInfo", None) or item.pop("PayerInfo", None) or {})
+    payer_info = _pick(payer, _PAYER_INFO_KEYS)
+
+    forms_out = []
+    for form in item.pop("forms", None) or item.pop("Forms", None) or []:
+        form = dict(form)
+        recipient = dict(form.pop("recipientInfo", None) or form.pop("RecipientInfo", None) or {})
+        form_out: dict[str, Any] = {
+            "formId": int(form.get("formId") if form.get("formId") is not None else 0),
+            "recipientInfo": _pick(recipient, _RECIPIENT_INFO_KEYS),
+        }
+        form_out.update(_pick(form, form_keys))
+        forms_out.append(form_out)
+
+    return {"payerInfo": payer_info, "forms": forms_out}
+
+
 class PayerSink(Tax1099Sink):
     """POST an array of payers to ``/api/v1/payer/save`` (sandbox only)."""
 
@@ -67,20 +135,17 @@ class PayerSink(Tax1099Sink):
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
         record, _ = _pop_external_id(dict(record))
-        # OpenAPI: address1. Live validation message still says "Address".
-        address = record.get("address1") or record.get("Address") or record.get("address")
-        if address:
-            record.setdefault("address1", address)
-            record.setdefault("Address", address)
-        record.setdefault(
-            "isUpdate",
-            bool(record.get("IsUpdate") or record.get("payerId") or record.get("PayerId")),
-        )
-        record.setdefault("IsUpdate", record["isUpdate"])
+        # Single spelling for payer/save street line.
+        if "address" not in record:
+            record["address"] = record.pop("address1", None) or record.pop("Address", None)
+        else:
+            record.pop("address1", None)
+            record.pop("Address", None)
+        record.pop("payerId", None)
+        record.pop("PayerId", None)
+        record.setdefault("isUpdate", False)
         record.setdefault("lastFiling", False)
-        record.setdefault("LastFiling", False)
         record.setdefault("unMaskRecipientTin", False)
-        record.setdefault("UnMaskRecipientTin", False)
         return record
 
     def upsert_record(self, record: dict, context: dict):
@@ -93,39 +158,34 @@ class PayerSink(Tax1099Sink):
         entity_id = (
             _extract_success_id(body)
             or record.get("clientPayerId")
-            or record.get("ClientPayerId")
             or record.get("payerTin")
-            or record.get("PayerTin")
         )
         return entity_id, True, {"tax1099": body if isinstance(body, dict) else {"raw": body}}
 
 
 class _FormImportSink(Tax1099Sink):
-    """Shared import-only form sink: ``{taxYear, items:[ {PayerInfo, forms:[...]} ]}``."""
+    """Shared import-only form sink: ``{taxYear, items:[{payerInfo, forms:[...]}]}``."""
+
+    form_box_keys: tuple[str, ...] = ()
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
         record = dict(record)
         record, _ = _pop_external_id(record)
         if "taxYear" not in record and "TaxYear" in record:
             record["taxYear"] = record.pop("TaxYear")
+        form_keys = self.form_box_keys
         if "items" in record:
-            return record
+            items = [
+                _normalize_import_item(dict(item), form_keys=form_keys)
+                for item in record["items"]
+            ]
+            return {"taxYear": str(record["taxYear"]), "items": items}
         tax_year = str(record.pop("taxYear"))
-        is_separate = record.pop("isSeparateStateFiling", False)
+        record.pop("isSeparateStateFiling", None)
         item = record.pop("item", None) or record
-        # OpenAPI: recipient only under forms[].RecipientInfo — no item-level Recipient.
-        item = dict(item)
-        item.pop("Recipient", None)
-        item.pop("RecipientInfo", None)
-        # Prefer schema key ``forms``; keep ``Forms`` only if it was the sole casing.
-        if "Forms" in item and "forms" not in item:
-            item["forms"] = item.pop("Forms")
-        elif "Forms" in item and "forms" in item:
-            item.pop("Forms", None)
         return {
             "taxYear": tax_year,
-            "isSeparateStateFiling": bool(is_separate),
-            "items": [item],
+            "items": [_normalize_import_item(dict(item), form_keys=form_keys)],
         }
 
     def upsert_record(self, record: dict, context: dict):
@@ -143,6 +203,7 @@ class Form1099NECSink(_FormImportSink):
     endpoint = "/api/v2/form/importonly/1099nec"
     host_config_key = "nec_base_url"
     default_host = DEFAULT_NEC_URL
+    form_box_keys = _NEC_FORM_KEYS
 
 
 class Form1099MISCSink(_FormImportSink):
@@ -150,3 +211,4 @@ class Form1099MISCSink(_FormImportSink):
     endpoint = "/api/v2/form/importonly/1099misc"
     host_config_key = "misc_base_url"
     default_host = DEFAULT_MISC_URL
+    form_box_keys = _MISC_FORM_KEYS
