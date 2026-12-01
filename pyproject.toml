@@ -1,0 +1,32 @@
+[project]
+name = "target-tax1099"
+version = "0.1.0"
+description = "Hotglue Singer target for the Tax1099 (Zenwork) sandbox API: payers and 1099-NEC/1099-MISC import-only forms"
+requires-python = ">=3.10,<3.11"
+license = "Apache-2.0"
+keywords = ["ELT", "singer", "hotglue", "tax1099", "1099"]
+dependencies = [
+    "hotglue-singer-sdk>=1.0.53",
+    "requests>=2.25.1",
+]
+
+[project.scripts]
+target-tax1099 = "target_tax1099.target:TargetTax1099.cli"
+
+[dependency-groups]
+dev = ["pytest>=7", "responses>=0.25", "ruff>=0.15"]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["target_tax1099"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-exclude = [".secrets", ".venv"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP"]
