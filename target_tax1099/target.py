@@ -24,11 +24,6 @@ class TargetTax1099(TargetHotglue):
         th.Property("password", th.StringType, description="Tax1099 password"),
         th.Property("app_key", th.StringType, description="Tax1099 API appKey"),
         th.Property(
-            "session_id",
-            th.StringType,
-            description="Optional pre-issued sessionId (valid 1h); skips login",
-        ),
-        th.Property(
             "base_url",
             th.StringType,
             default=DEFAULT_BASE_URL,
@@ -47,7 +42,6 @@ class TargetTax1099(TargetHotglue):
     config_jsonschema["anyOf"] = [
         {"required": ["username", "password", "app_key"]},
         {"required": ["login", "password", "app_key"]},
-        {"required": ["session_id"]},
     ]
 
     _authenticator: Tax1099Authenticator | None = None
@@ -60,6 +54,16 @@ class TargetTax1099(TargetHotglue):
             base = (self._config.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
             self._authenticator = Tax1099Authenticator(self, assert_sandbox_url(f"{base}/login"))
         return self._authenticator
+
+    def listen(self, file_input=None):
+        """Run the target, then print how many Tax1099 logins this process performed."""
+        try:
+            return super().listen(file_input)
+        finally:
+            attempts = self._authenticator.login_attempts if self._authenticator else 0
+            # Required operator check: must be exactly 1 on a successful authenticated run.
+            # Print to stderr so Singer state on stdout stays pure JSON.
+            print(f"tax1099 logins this run: {attempts}", flush=True, file=__import__("sys").stderr)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit
 
 JSON_CONTENT_TYPE = "application/*+json"
@@ -13,8 +14,8 @@ DEFAULT_MISC_URL = "https://apiformmisc.1099cloud.com"
 
 SANDBOX_DOMAIN = "1099cloud.com"
 
-# This target only imports drafts. Anything that files, pays or transmits is refused.
-FORBIDDEN_PATH_PARTS = ("submit", "payment", "transmit", "efile", "irs")
+# This target only imports drafts. Submit / transmit / e-file / email are refused.
+FORBIDDEN_PATH_PARTS = ("submit", "payment", "transmit", "efile", "email", "irs")
 
 
 def assert_sandbox_url(url: str) -> str:
@@ -33,8 +34,12 @@ def assert_import_only(url: str) -> None:
 
 
 def redact(message: str, config: dict) -> str:
-    for key in ("password", "app_key", "session_id"):
+    message = str(message)
+    for key in ("password", "app_key", "session_id", "appKey"):
         secret = config.get(key)
         if secret:
-            message = str(message).replace(str(secret), "[REDACTED]")
-    return str(message)
+            message = message.replace(str(secret), "[REDACTED]")
+    # Strip JWTs that may appear in error bodies (never print tokens).
+    message = re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED_JWT]", message)
+    message = re.sub(r"(Bearer)\s+\S+", r"\1 [REDACTED]", message, flags=re.I)
+    return message

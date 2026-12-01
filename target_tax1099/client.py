@@ -72,30 +72,30 @@ class Tax1099Sink(HotglueSink):
                  verify=True):
         url = self.url(endpoint)
         data = json.dumps(request_data, cls=HGJSONEncoder) if request_data is not None else None
-        for attempt in (1, 2):
-            auth_headers = self.authenticator.auth_headers
-            response = requests.request(
-                method=http_method,
-                url=url,
-                params=params or {},
-                headers={
-                    **(headers or {}),
-                    **auth_headers,
-                    "Content-Type": JSON_CONTENT_TYPE,
-                    "Accept": "application/json",
-                },
-                data=data,
-                verify=verify,
-                timeout=self.timeout,
-            )
-            if response.status_code == 401 and attempt == 1:
-                self.authenticator.refresh(auth_headers["Authorization"].split(" ", 1)[1])
-                continue
-            break
+        auth_headers = self.authenticator.auth_headers
+        response = requests.request(
+            method=http_method,
+            url=url,
+            params=params or {},
+            headers={
+                **(headers or {}),
+                **auth_headers,
+                "Content-Type": JSON_CONTENT_TYPE,
+                "Accept": "application/json",
+            },
+            data=data,
+            verify=verify,
+            timeout=self.timeout,
+        )
+        # Never retry auth failures — stop so the operator can intervene.
+        if response.status_code == 401:
+            raise FatalAPIError(self.describe_error(response))
         self.validate_response(response)
         return response
 
     def validate_response(self, response: requests.Response) -> None:
+        if response.status_code == 401:
+            raise FatalAPIError(self.describe_error(response))
         if response.status_code == 429 or 500 <= response.status_code < 600:
             super().validate_response(response)  # retriable
         if 400 <= response.status_code < 500:

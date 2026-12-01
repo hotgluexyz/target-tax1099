@@ -1,17 +1,19 @@
-"""Session authentication for the Tax1099 API.
+"""Session authentication for the Tax1099 sandbox API.
 
-``POST {base_url}/login`` with ``{login, password, appKey}`` returns a ``sessionId`` that is
-valid for one hour and is sent as ``Authorization: bearer <sessionId>``.
+``POST https://tax1099api.1099cloud.com/api/v1/login`` with
+``{login, password, appKey}`` returns a flat body whose ``sessionId`` is a JWT.
 
-Tax1099 locks logins after 5 attempts, so the session is created once per process, shared by
-all sinks, and refreshed only after a 401. A pre-issued ``session_id`` may be supplied in the
-config to skip login entirely. The session id is never written to the target state.
+Send that JWT on every later call as ``Authorization: Bearer <sessionId>``.
+
+Exactly one login attempt per target process. The JWT is kept only in memory
+(never written to disk or target state) and is reused for every sink/record.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import threading
-import time
 
 import requests
 from hotglue_etl_exceptions import InvalidCredentialsError
@@ -19,12 +21,9 @@ from hotglue_singer_sdk.target_sdk.auth import Authenticator
 
 from target_tax1099.common import JSON_CONTENT_TYPE, redact
 
-# A fresh login is never attempted more often than this (login attempts are rate limited).
-MIN_RELOGIN_SECONDS = 30
-
 
 class Tax1099Authenticator(Authenticator):
-    """Bearer-session authenticator shared across sinks."""
+    """Bearer JWT authenticator shared across sinks (one login per run)."""
 
     _lock = threading.Lock()
 
@@ -32,38 +31,46 @@ class Tax1099Authenticator(Authenticator):
         super().__init__(target, state={})
         self._login_url = login_url
         self._session_id: str | None = None
-        self._logged_in_at = 0.0
-        configured = self._config.get("session_id")
-        if configured:
-            self._session_id = configured
+        self._expires_at: float | None = None
+        self._login_attempts = 0
+        self._login_error: Exception | None = None
+
+    @property
+    def login_attempts(self) -> int:
+        return self._login_attempts
 
     @property
     def auth_headers(self) -> dict:
-        return {"Authorization": f"bearer {self.session_id()}"}
+        return {"Authorization": f"Bearer {self.session_id()}"}
 
     def session_id(self) -> str:
         with self._lock:
-            if not self._session_id:
-                self._login()
+            if self._session_id:
+                return self._session_id
+            if self._login_error is not None:
+                # Do not attempt login again in this process.
+                raise self._login_error
+            self._login()
             return self._session_id
 
     def refresh(self, rejected_session_id: str | None = None) -> None:
-        """Re-login after a 401, unless another thread already did."""
-        with self._lock:
-            if rejected_session_id and self._session_id != rejected_session_id:
-                return
-            if time.time() - self._logged_in_at < MIN_RELOGIN_SECONDS and self._logged_in_at:
-                raise InvalidCredentialsError("Tax1099 session was rejected right after login")
-            self._login()
+        """Auth failures are not retried — stop so the operator can intervene."""
+        raise InvalidCredentialsError(
+            "Tax1099 returned 401; not retrying login. Check secrets/tax1099.json and ask before continuing."
+        )
 
     def _login(self) -> None:
         login = self._config.get("username") or self._config.get("login")
         password = self._config.get("password")
         app_key = self._config.get("app_key")
         if not (login and password and app_key):
-            raise InvalidCredentialsError(
+            err = InvalidCredentialsError(
                 "username (or login), password and app_key are required to log in to Tax1099"
             )
+            self._login_error = err
+            raise err
+
+        self._login_attempts += 1
         response = requests.post(
             self._login_url,
             json={"login": login, "password": password, "appKey": app_key},
@@ -81,16 +88,34 @@ class Tax1099Authenticator(Authenticator):
                 or f"HTTP {response.status_code}",
                 self._config,
             )
-            raise InvalidCredentialsError(f"Tax1099 login failed: {message}")
+            err = InvalidCredentialsError(f"Tax1099 login failed: {message}")
+            self._login_error = err
+            raise err
         self._session_id = session_id
-        self._logged_in_at = time.time()
+        self._expires_at = _jwt_exp(session_id)
 
 
 def _find_session_id(body) -> str | None:
-    """The sessionId may sit at the top level or inside the ``result`` envelope."""
+    """OpenAPI: flat ``{sessionId, validationMessages}`` (also tolerate a result wrapper)."""
     if not isinstance(body, dict):
         return None
-    for container in (body, body.get("result")):
-        if isinstance(container, dict) and container.get("sessionId"):
-            return container["sessionId"]
+    if body.get("sessionId"):
+        return body["sessionId"]
+    result = body.get("result")
+    if isinstance(result, dict) and result.get("sessionId"):
+        return result["sessionId"]
     return None
+
+
+def _jwt_exp(token: str) -> float | None:
+    """Read the JWT ``exp`` claim without verifying the signature. Never log the token."""
+    try:
+        parts = token.split(".")
+        if len(parts) < 2:
+            return None
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+        exp = claims.get("exp")
+        return float(exp) if exp is not None else None
+    except Exception:
+        return None

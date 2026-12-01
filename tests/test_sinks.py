@@ -32,11 +32,16 @@ def test_sandbox_guards():
         raise AssertionError("expected refusal")
     except ValueError:
         pass
-    try:
-        assert_import_only("https://apiformnec.1099cloud.com/api/v2/form/submit/1099nec")
-        raise AssertionError("expected refusal")
-    except ValueError:
-        pass
+    for bad in (
+        "https://apiformnec.1099cloud.com/api/v2/form/submit/1099nec",
+        "https://apiformnec.1099cloud.com/api/v2/form/transmit/1099nec",
+        "https://apiformnec.1099cloud.com/api/v2/form/email/1099nec",
+    ):
+        try:
+            assert_import_only(bad)
+            raise AssertionError(f"expected refusal for {bad}")
+        except ValueError:
+            pass
 
 
 def test_form_preprocess_wrap():

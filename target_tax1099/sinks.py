@@ -67,9 +67,30 @@ class PayerSink(Tax1099Sink):
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
         record, _ = _pop_external_id(dict(record))
-        record.setdefault("isUpdate", False)
-        record.setdefault("lastFiling", False)
-        record.setdefault("unMaskRecipientTin", False)
+        # Accept either OpenAPI PascalCase or legacy camelCase from ETL.
+        aliases = {
+            "clientPayerId": "ClientPayerId",
+            "payerTin": "PayerTin",
+            "typeOfTin": "TinType",
+            "organizationName": "LastNameOrBusinessName",
+            "address": "Address",
+            "city": "City",
+            "state": "State",
+            "zipCode": "ZipCode",
+            "country": "Country",
+            "phoneNumber": "Phone",
+            "phone": "Phone",
+            "email": "Email",
+            "isUpdate": "IsUpdate",
+            "lastFiling": "LastFiling",
+            "unMaskRecipientTin": "UnMaskRecipientTin",
+        }
+        for old, new in aliases.items():
+            if old in record and new not in record:
+                record[new] = record.pop(old)
+        record.setdefault("IsUpdate", False)
+        record.setdefault("LastFiling", False)
+        record.setdefault("UnMaskRecipientTin", False)
         return record
 
     def upsert_record(self, record: dict, context: dict):
@@ -79,7 +100,13 @@ class PayerSink(Tax1099Sink):
         errors = envelope_errors(body)
         if errors:
             raise Exception("; ".join(errors))
-        entity_id = _extract_success_id(body) or record.get("clientPayerId") or record.get("payerTin")
+        entity_id = (
+            _extract_success_id(body)
+            or record.get("ClientPayerId")
+            or record.get("clientPayerId")
+            or record.get("PayerTin")
+            or record.get("payerTin")
+        )
         return entity_id, True, {"tax1099": body if isinstance(body, dict) else {"raw": body}}
 
 
