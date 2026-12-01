@@ -21,12 +21,11 @@ class TargetTax1099(TargetHotglue):
     config_jsonschema = th.PropertiesList(
         th.Property("username", th.StringType, description="Tax1099 login (e-mail)"),
         th.Property("login", th.StringType, description="Alias for username"),
-        th.Property("password", th.StringType, secret=True, description="Tax1099 password"),
-        th.Property("app_key", th.StringType, secret=True, description="Tax1099 API appKey"),
+        th.Property("password", th.StringType, description="Tax1099 password"),
+        th.Property("app_key", th.StringType, description="Tax1099 API appKey"),
         th.Property(
             "session_id",
             th.StringType,
-            secret=True,
             description="Optional pre-issued sessionId (valid 1h); skips login",
         ),
         th.Property(
@@ -39,7 +38,6 @@ class TargetTax1099(TargetHotglue):
             "environment",
             th.StringType,
             default="sandbox",
-            allowed_values=["sandbox"],
             description="Only 'sandbox' is supported",
         ),
         th.Property("payer_base_url", th.StringType, description="Override Payer API host"),
