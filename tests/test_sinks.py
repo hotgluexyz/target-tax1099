@@ -1,0 +1,57 @@
+"""Offline unit tests — no Tax1099 network calls."""
+
+from target_tax1099.client import envelope_errors
+from target_tax1099.common import assert_import_only, assert_sandbox_url
+from target_tax1099.sinks import _extract_success_id, _FormImportSink, _pop_external_id
+
+
+def test_pop_external_id():
+    record, external = _pop_external_id({"externalId": "x", "a": 1})
+    assert external == "x"
+    assert record == {"a": 1}
+
+
+def test_extract_success_id():
+    assert _extract_success_id({"result": {"formId": 99}}) == "99"
+    assert _extract_success_id({"result": [{"id": "abc"}]}) == "abc"
+    assert _extract_success_id({"data": {"payerId": "p1"}}) == "p1"
+
+
+def test_envelope_errors():
+    assert envelope_errors({"isError": False}) == []
+    errs = envelope_errors(
+        {"isError": True, "validationErrors": [{"field": "tin", "message": "required"}]}
+    )
+    assert errs == ["tin: required"]
+
+
+def test_sandbox_guards():
+    assert assert_sandbox_url("https://apiformnec.1099cloud.com/api/v2/form/importonly/1099nec")
+    try:
+        assert_sandbox_url("https://api.tax1099.com/v1/login")
+        raise AssertionError("expected refusal")
+    except ValueError:
+        pass
+    try:
+        assert_import_only("https://apiformnec.1099cloud.com/api/v2/form/submit/1099nec")
+        raise AssertionError("expected refusal")
+    except ValueError:
+        pass
+
+
+def test_form_preprocess_wrap():
+    class _Sink(_FormImportSink):
+        name = "Form1099NEC"
+        endpoint = "/api/v2/form/importonly/1099nec"
+
+    # Bypass HotglueSink.__init__; only exercise preprocess_record.
+    sink = object.__new__(_Sink)
+    out = sink.preprocess_record(
+        {"externalId": "n1", "taxYear": "2025", "item": {"nonemployeeCompensation": 10}},
+        {},
+    )
+    assert out == {
+        "taxYear": "2025",
+        "isSeparateStateFiling": False,
+        "items": [{"nonemployeeCompensation": 10}],
+    }
