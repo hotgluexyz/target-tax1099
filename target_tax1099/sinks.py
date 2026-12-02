@@ -86,7 +86,7 @@ _MISC_FORM_KEYS = (
     "otherIncome",
     "fedIncome",
     "medicalHealth",
-    "attorneyProceeds",
+    "gross",
 )
 
 
